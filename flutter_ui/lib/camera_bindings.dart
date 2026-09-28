@@ -145,4 +145,13 @@ class CameraBindings {
           ffi.Pointer<ffi.Char>,
         )
       >();
+
+  int getFaceTrackingState() {
+    return _getFaceTrackingState();
+  }
+
+  late final _getFaceTrackingStatePtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function()>>('getFaceTrackingState');
+  late final _getFaceTrackingState = _getFaceTrackingStatePtr
+      .asFunction<int Function()>();
 }

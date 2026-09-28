@@ -45,7 +45,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(USER_HOME "$ENV{HOME}")
 
-find_package(OpenGL REQUIRED)
 find_package(spdlog REQUIRED)
 find_package(Stb REQUIRED)
 
@@ -57,14 +56,11 @@ set(ONNXRUNTIME_LIB_DIR "${USER_HOME}/.local/lib")
 add_executable(${PROJECT_NAME} 
     src/dataset_generation.cpp
     src/face_mesh.cpp
-    src/headless_gl_manager.cpp
     src/stroke_model_inference.cpp
 )
 
 # need to compile mp face landmarker in bazel, get open gl libraries for linux
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    OpenGL::GL
-    OpenGL::EGL
     spdlog::spdlog
     ${MEDIAPIPE_LIB_DIR}/libface_landmarker.so
     ${ONNXRUNTIME_LIB_DIR}/libonnxruntime.so
@@ -72,6 +68,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     include
+    ${CMAKE_SOURCE_DIR}/../cpp_lib/include
     ${Stb_INCLUDE_DIR}
     ${MEDIAPIPE_INCLUDE_DIR}
     ${MEDIAPIPE_INCLUDE_DIR}/mediapipe/tasks/c/vision/face_landmarker

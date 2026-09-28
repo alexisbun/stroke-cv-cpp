@@ -8,6 +8,7 @@
 #include <regex>
 #include <iomanip>
 #include <sstream>
+#include <fstream>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -16,84 +17,12 @@
 
 #include "face_mesh.h"
 #include "stroke_model_inference.h"
-#include "face_mesh_triangles.h"
-#include "headless_gl_manager.h"
+#include "face_crop.h"
 #include <spdlog/spdlog.h>
 
 namespace fs = std::filesystem;
 
-struct BoundingBox {
-    int x = 0;
-    int y = 0;
-    int size = 0;
-}; // for cropping the ROI
-
-BoundingBox ComputeFaceROI(const std::vector<MpNormalizedLandmark>& landmarks, int imgWidth, int imgHeight, int forcedSize = 0) 
-{  
-    if (landmarks.empty() || imgWidth <= 0 || imgHeight <= 0) {
-        return BoundingBox {0, 0, 0};
-    }
-
-    // Computation of boundary indices
-    float minX = 1.0f;
-    float maxX = 0.0f;
-    float minY = 1.0f;
-    float maxY = 0.0f;
-
-    for (const auto& lm : landmarks) {
-        minX = std::min(minX, lm.x);
-        maxX = std::max(maxX, lm.x);
-        minY = std::min(minY, lm.y);
-        maxY = std::max(maxY, lm.y);
-    }
-
-    // 50% padding
-    float faceW = (maxX - minX) * static_cast<float>(imgWidth);
-    float faceH = (maxY - minY) * static_cast<float>(imgHeight);
-    int calcSize = static_cast<int>(std::round(std::max(faceW, faceH) * 1.5f));
-    calcSize = std::min({calcSize, imgWidth, imgHeight});
-
-    int size = (forcedSize > 0) ? std::min({forcedSize, imgWidth, imgHeight}) : calcSize;
-
-    float leftPupilX = 0.0f, leftPupilY = 0.0f;
-    float rightPupilX = 0.0f, rightPupilY = 0.0f;
-
-    if (landmarks.size() >= 478) {
-        leftPupilX  = landmarks[468].x;
-        leftPupilY  = landmarks[468].y;
-        rightPupilX = landmarks[473].x;
-        rightPupilY = landmarks[473].y;
-    } else if (landmarks.size() >= 468) {
-        leftPupilX  = (landmarks[33].x + landmarks[133].x) * 0.5f;
-        leftPupilY  = (landmarks[33].y + landmarks[133].y) * 0.5f;
-        rightPupilX = (landmarks[362].x + landmarks[263].x) * 0.5f;
-        rightPupilY = (landmarks[362].y + landmarks[263].y) * 0.5f;
-    } else {
-        int centerX = static_cast<int>(std::round((minX + maxX) * 0.5f * static_cast<float>(imgWidth)));
-        int centerY = static_cast<int>(std::round((minY + maxY) * 0.5f * static_cast<float>(imgHeight)));
-        int x = std::clamp(centerX - size / 2, 0, imgWidth - size);
-        int y = std::clamp(centerY - size / 2, 0, imgHeight - size);
-        return BoundingBox{x, y, size};
-    }
-
-    float glabellaX = landmarks[168].x;
-    float glabellaY = landmarks[168].y;
-
-    float pupilMidX = (leftPupilX + rightPupilX) * 0.5f;
-    float pupilMidY = (leftPupilY + rightPupilY) * 0.5f;
-
-    float cranialX = (pupilMidX + glabellaX) * 0.5f;
-    float cranialY = (pupilMidY + glabellaY) * 0.5f;
-
-    // Position crop better using cranial indicies.
-    int cropTop  = static_cast<int>(std::round(cranialY * static_cast<float>(imgHeight) - 0.38f * static_cast<float>(size)));
-    int cropLeft = static_cast<int>(std::round(cranialX * static_cast<float>(imgWidth)  - 0.50f * static_cast<float>(size)));
-
-    int x = std::clamp(cropLeft, 0, imgWidth - size);
-    int y = std::clamp(cropTop,  0, imgHeight - size);
-
-    return BoundingBox{x, y, size}; 
-}
+using BoundingBox = FaceROI;
 
 void CropAndResize(
     const uint8_t* srcRgba,
@@ -158,12 +87,16 @@ bool GenerateTriplet(
     const std::string& outOriginalPath,
     const std::string& outWarpedPath, 
     const std::string& outSyntheticPath,
+    const std::string& outLandmarksPath,
     const std::string& filename, 
     FaceMesh& faceMesh, 
     StrokeModelInference& strokeInference, 
-    HeadlessGLManager& glContext, 
     int cropDim=256) 
 {
+    if (cropDim != 256) {
+        spdlog::error("cropDim must be 256: WarpCropTriangles works on 256x256 crops");
+        return false;
+    }
     // Load images using stb_image
     int origWidth = 0;
     int origHeight = 0;
@@ -210,38 +143,37 @@ bool GenerateTriplet(
         return false;
     }
 
-    // Pass to OpenGL context
-    std::vector<float> meshVertexData(478 * 4);
-    for (size_t i = 0; i < 478; ++i) {
-        float displacedNdcX = strokeLandmarks[i].x * 2.0f - 1.0f;
-        float displacedNdcY = 1.0f - strokeLandmarks[i].y * 2.0f; 
-        float origU = rawLandmarks[i].x;
-        float origV = rawLandmarks[i].y;
-
-        meshVertexData[i * 4 + 0] = displacedNdcX;
-        meshVertexData[i * 4 + 1] = displacedNdcY;
-        meshVertexData[i * 4 + 2] = origU;
-        meshVertexData[i * 4 + 3] = origV;
-    }
-    
-    std::vector<uint8_t> warpedImage;
-    if(!glContext.RenderWarpedImage(origData, origWidth, origHeight, meshVertexData, warpedImage)) {
+    if (synthWidth != origWidth || synthHeight != origHeight) {
+        spdlog::warn("Skipping {}: LivePortrait image size differs from the original", filename);
         stbi_image_free(origData);
         stbi_image_free(synthData);
         return false;
     }
-
-    // Crop the faces and resize to 256x256
-    BoundingBox bboxOrig = ComputeFaceROI(rawLandmarks, origWidth, origHeight);
-    BoundingBox bboxSynth = ComputeFaceROI(synthLandmarks, synthWidth, synthHeight, bboxOrig.size);
-
+    BoundingBox bboxOrig = ComputeStrokeROI(rawLandmarks, origWidth, origHeight);
+    if (bboxOrig.size <= 0) {
+        spdlog::warn("Skipping {}: empty stroke region", filename);
+        stbi_image_free(origData);
+        stbi_image_free(synthData);
+        return false;
+    }
     std::vector<uint8_t> cropOrig(cropDim * cropDim * 4);
     std::vector<uint8_t> cropWarp(cropDim * cropDim * 4);
     std::vector<uint8_t> cropSynth(cropDim * cropDim * 4);
     
     CropAndResize(origData, origWidth, origHeight, bboxOrig, cropOrig.data(), cropDim, cropDim);
-    CropAndResize(warpedImage.data(), origWidth, origHeight, bboxOrig, cropWarp.data(), cropDim, cropDim);
-    CropAndResize(synthData, synthWidth, synthHeight, bboxSynth, cropSynth.data(), cropDim, cropDim);
+    CropAndResize(synthData, synthWidth, synthHeight, bboxOrig, cropSynth.data(), cropDim, cropDim);
+
+    std::vector<uint8_t> cropOrigRgb(cropDim * cropDim * 3);
+    for (int p = 0; p < cropDim * cropDim; ++p) {
+        std::memcpy(&cropOrigRgb[p * 3], &cropOrig[p * 4], 3);
+    }
+    std::vector<uint8_t> cropWarpRgb(cropDim * cropDim * 3);
+    WarpCropTriangles(cropOrigRgb.data(), rawLandmarks, strokeLandmarks, bboxOrig, origWidth, origHeight,
+                      cropWarpRgb.data());
+    for (int p = 0; p < cropDim * cropDim; ++p) {
+        std::memcpy(&cropWarp[p * 4], &cropWarpRgb[p * 3], 3);
+        cropWarp[p * 4 + 3] = 255;
+    }
 
     stbi_image_free(origData);
     stbi_image_free(synthData);
@@ -254,16 +186,25 @@ bool GenerateTriplet(
     stbi_write_png(outWarpFile.c_str(),  cropDim, cropDim, 4, cropWarp.data(),  cropDim * 4);
     stbi_write_png(outSynthFile.c_str(), cropDim, cropDim, 4, cropSynth.data(), cropDim * 4);
 
+    std::ofstream lmFile((fs::path(outLandmarksPath) / (filename + ".txt")).string());
+    const float toCrop = static_cast<float>(cropDim) / static_cast<float>(bboxOrig.size);
+    for (size_t i = 0; i < rawLandmarks.size() && i < synthLandmarks.size(); ++i) {
+        lmFile << (rawLandmarks[i].x * origWidth - bboxOrig.x) * toCrop << ' '
+               << (rawLandmarks[i].y * origHeight - bboxOrig.y) * toCrop << ' '
+               << (synthLandmarks[i].x * origWidth - bboxOrig.x) * toCrop << ' '
+               << (synthLandmarks[i].y * origHeight - bboxOrig.y) * toCrop << '\n';
+    }
+
     return true;
 }
 
 
 
-int main() {
+int main(int argc, char** argv) {
     spdlog::info("Starting headless dataset pipeline");
 
-    const std::string inputDir = "/home/alexis/Desktop/synthetic-dataset/ComfyUI/output/comfyui-output";
-    const std::string outputDir = "/home/alexis/Desktop/synthetic-dataset/triplet_dataset";
+    const std::string inputDir = argc > 1 ? argv[1] : "/home/alexis/Desktop/synthetic-dataset/ComfyUI/output/comfyui-output";
+    const std::string outputDir = argc > 2 ? argv[2] : "/home/alexis/Desktop/synthetic-dataset/triplet_dataset";
 
     const std::string facelandmarkerPath = "/home/alexis/git/stroke-cv-cpp/flutter_ui/assets/face_landmarker.task";
     const std::string onnxModelPath = "/home/alexis/git/stroke-cv-cpp/flutter_ui/assets/landmark_displacement_model.onnx";
@@ -271,10 +212,12 @@ int main() {
     const std::string outOrigDir = outputDir + "/original_cropped";
     const std::string outWarpDir = outputDir + "/warped_cropped";
     const std::string outSynthDir = outputDir + "/liveportrait_cropped";
+    const std::string outLandmarksDir = outputDir + "/landmarks";
 
     fs::create_directories(outOrigDir);
     fs::create_directories(outWarpDir);
     fs::create_directories(outSynthDir);
+    fs::create_directories(outLandmarksDir);
 
     spdlog::info("Initializing MediaPipe Face Landmarker...");
     FaceMesh faceMesh;
@@ -288,13 +231,6 @@ int main() {
     StrokeModelInference strokeInference;
     if (!strokeInference.InitializeModel(onnxModelPath)) {
         spdlog::error("ONNX model initialization failed: {}", strokeInference.GetError());
-        return -1;
-    }
-
-    spdlog::info("Initializing Headless EGL & OpenGL Context...");
-    HeadlessGLManager glManager;
-    if (!glManager.InitGLManager()) {
-        spdlog::error("Headless OpenGL initialization failed.");
         return -1;
     }
 
@@ -344,10 +280,10 @@ int main() {
             outOrigDir,
             outWarpDir,
             outSynthDir,
+            outLandmarksDir,
             filename,
             faceMesh,
             strokeInference,
-            glManager,
             256
         );
 

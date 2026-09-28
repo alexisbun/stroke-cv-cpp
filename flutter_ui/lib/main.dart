@@ -31,8 +31,9 @@ final NativeAttachDart nativeAttach = InitLibrary.instance
 final NativeDetachDart nativeDetach = InitLibrary.instance
     .lookupFunction<NativeDetachCXX, NativeDetachDart>('nativeDetach');
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   try {
     InitLibrary.init();
     print("Native C++ Library loaded successfully.");
@@ -125,8 +126,6 @@ class _CameraState extends State<Camera> {
         .asFunction<ffi.Pointer<ffi.Void> Function()>();
 
     final ffi.Pointer<ffi.Void> envPointer = getJniEnv();
-    _engineHandle = nativeAttach(envPointer, rawSurfacePointer, 1920, 1080);
-    print("CameraEngine initialized in C++ with handle: $_engineHandle");
     final contextClass = JClass.forName('android/content/Context');
     final getAssetsMethod = contextClass.instanceMethodId(
       'getAssets',
@@ -136,6 +135,8 @@ class _CameraState extends State<Camera> {
     initializeEngine(envPointer, assetManager);
     assetManager.release();
     contextClass.release();
+    _engineHandle = nativeAttach(envPointer, rawSurfacePointer, 1920, 1080);
+    print("CameraEngine initialized in C++ with handle: $_engineHandle");
 
     if (_engineHandle != null && _engineHandle != 0) {
       _fpsTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) {
@@ -154,6 +155,7 @@ class _CameraState extends State<Camera> {
 
   @override
   void dispose() {
+    _fpsTimer?.cancel();
     if (_engineHandle != null && _engineHandle != 0) {
       nativeDetach(_engineHandle!);
       _engineHandle = null;

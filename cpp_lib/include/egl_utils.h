@@ -33,10 +33,8 @@ public:
     void DrawStrokeEffect(
         const std::vector<float> &meshVertexData,
         GLuint textureId,
-        float roiMinX, float roiMinY,
-        float roiSizeX, float roiSizeY,
-        float mouthRoiX, float mouthRoiY,
-        bool hasDelta);
+        bool hasDelta,
+        float deltaStrength = 1.0f);
 
 private:
     EGLDisplay display_;
@@ -65,10 +63,8 @@ private:
 
     GLuint deltaTextureId_ = 0;
     GLint strokeDeltaTextureLoc_ = -1;
-    GLint strokeRoiMinLoc_ = -1;
-    GLint strokeRoiSizeLoc_ = -1;
     GLint strokeHasDeltaLoc_ = -1;
-    GLint strokeMouthCenterLoc_ = -1;
+    GLint strokeDeltaStrengthLoc_ = -1;
 
     std::unordered_map<AHardwareBuffer *, EGLImageKHR> eglImageCache_;
 };
@@ -121,19 +117,20 @@ struct Shaders
     )glsl";
     static constexpr const char *STROKE_VERTEX_SOURCE = R"glsl(
         #version 300 es
-        layout(location = 0) in vec2 a_displacedPosition; 
-        layout(location = 1) in vec2 a_originalTexCoords; 
+        layout(location = 0) in vec2 a_displacedPosition;
+        layout(location = 1) in vec2 a_originalTexCoords;
+        layout(location = 2) in vec2 a_deltaCoords;
+        layout(location = 3) in float a_edgeWeight;
 
         out highp vec2 v_texCoords;
         out highp vec2 v_deltaCoords;
-
-        uniform vec2 u_roiMin;
-        uniform vec2 u_roiSize; 
+        out highp float v_edgeWeight;
 
         void main() {
             gl_Position = vec4(a_displacedPosition, 0.0, 1.0);
             v_texCoords = a_originalTexCoords;
-            v_deltaCoords = (a_originalTexCoords - u_roiMin) / u_roiSize;
+            v_deltaCoords = a_deltaCoords;
+            v_edgeWeight = a_edgeWeight;
         }
     )glsl";
     static constexpr const char *STROKE_FRAGMENT_SOURCE = R"glsl(
@@ -143,33 +140,24 @@ struct Shaders
 
         in highp vec2 v_texCoords;
         in highp vec2 v_deltaCoords;
+        in highp float v_edgeWeight;
         out vec4 outColor;
 
         uniform samplerExternalOES u_texture;
         uniform sampler2D u_deltaTexture;
         uniform bool u_hasDelta;
-        uniform vec2 u_mouthCenterRoi;
+        uniform float u_deltaStrength;
 
         void main() {
             vec3 cameraPixel = texture(u_texture, v_texCoords).rgb;
-
-            if (u_hasDelta && v_deltaCoords.x >= 0.0 && v_deltaCoords.x <= 1.0 && 
-                              v_deltaCoords.y >= 0.0 && v_deltaCoords.y <= 1.0) {
-                
-                vec3 delta = texture(u_deltaTexture, v_deltaCoords).rgb * 2.0 - 1.0;
-                delta = min(delta, delta * 0.20); // Suppress white highlights
-
-                // feather mask centered on active mouth corner in face ROI
-                float dist = distance(v_deltaCoords, u_mouthCenterRoi);
-                float mask = smoothstep(0.35, 0.10, dist); 
-
-                vec3 shaded = cameraPixel * (1.0 + delta * mask * 0.60);
-                outColor = vec4(clamp(shaded, 0.0, 1.0), 1.0);
-
-                // outColor = vec4(clamp(cameraPixel + delta * mask, 0.0, 1.0), 1.0);
-            } else {
+            if (!u_hasDelta) {
                 outColor = vec4(cameraPixel, 1.0);
+                return;
             }
+            vec3 delta = (texture(u_deltaTexture, v_deltaCoords).rgb * 255.0 - 128.0) / 127.0;
+            vec2 edge = min(v_deltaCoords, 1.0 - v_deltaCoords);
+            float feather = smoothstep(0.0, 0.05, min(edge.x, edge.y)) * v_edgeWeight;
+            outColor = vec4(clamp(cameraPixel + delta * feather * u_deltaStrength, 0.0, 1.0), 1.0);
         }
     )glsl";
 };
