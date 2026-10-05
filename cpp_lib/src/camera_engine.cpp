@@ -132,8 +132,21 @@ void CameraEngine::renderLoop() {
           std::vector<MpNormalizedLandmark> strokeLandmarks;
           if (strokeModelInference.PredictStrokeLandmarks(landmarks, strokeLandmarks)) {
             std::vector<float> meshVertexData;
-            meshVertexData.reserve(landmarks.size() * 7);
+            meshVertexData.reserve(landmarks.size() * 8);
             const bool useDelta = kRefinerEnabled && deltaReady_ && activeDeltaUV_.size() == landmarks.size() * 2;
+
+            constexpr int kCheekNoseWing = 102;
+            constexpr int kCheekMouthCorner = 61;
+            const float creaseVectorX = landmarks[kCheekMouthCorner].x - landmarks[kCheekNoseWing].x;
+            const float creaseVectorY = landmarks[kCheekMouthCorner].y - landmarks[kCheekNoseWing].y;
+            const float creaseLength = std::sqrt(creaseVectorX * creaseVectorX + creaseVectorY * creaseVectorY);
+
+            float crossCreaseDirX = 0.0f;
+            float crossCreaseDirY = 0.0f;
+            if (creaseLength > 1e-5f) {
+              crossCreaseDirX = -creaseVectorY / creaseLength;
+              crossCreaseDirY = creaseVectorX / creaseLength;
+            }
 
             for (size_t i = 0; i < landmarks.size(); ++i) {
               const auto& lm = landmarks[i];
@@ -146,8 +159,16 @@ void CameraEngine::renderLoop() {
               meshVertexData.push_back(useDelta ? activeDeltaUV_[i * 2 + 0] : 0.0f);
               meshVertexData.push_back(useDelta ? activeDeltaUV_[i * 2 + 1] : 0.0f);
               meshVertexData.push_back(i < outlineFade_.size() ? outlineFade_[i] : 0.0f);
+              meshVertexData.push_back(i < smileLineSmoothingWeights_.size() ? smileLineSmoothingWeights_[i] : 0.0f);
             }
-            eglManager_.DrawStrokeEffect(meshVertexData, textureId_, useDelta, strokeModelInference.ResidualLevel());
+            const float smoothingLevel = strokeModelInference.EffectLevel();
+            eglManager_.DrawStrokeEffect(
+                meshVertexData, textureId_, useDelta,
+                strokeModelInference.ResidualLevel(),
+                smoothingLevel,
+                crossCreaseDirX, crossCreaseDirY,
+                1.0f / static_cast<float>(width_),
+                1.0f / static_cast<float>(height_));
 
             const int uprightW = height_;
             const int uprightH = width_;

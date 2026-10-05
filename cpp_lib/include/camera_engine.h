@@ -77,6 +77,7 @@ private:
   bool faceMissing_ = false;
   std::chrono::steady_clock::time_point faceMissingSince_{};
   const std::vector<float> outlineFade_ = gcn_postprocess::OutlineFade(gcn_postprocess::MeshNeighbors());
+  const std::vector<float> smileLineSmoothingWeights_ = gcn_postprocess::ComputeSmileLineWeights(gcn_postprocess::MeshNeighbors());
 
   void renderLoop();
   void onFrameAvailable(AImageReader *reader);

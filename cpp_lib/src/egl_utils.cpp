@@ -317,6 +317,9 @@ bool EGLManager::InitShaders() {
       glGetUniformLocation(strokeProgramId_, "u_deltaTexture");
   strokeHasDeltaLoc_ = glGetUniformLocation(strokeProgramId_, "u_hasDelta");
   strokeDeltaStrengthLoc_ = glGetUniformLocation(strokeProgramId_, "u_deltaStrength");
+  strokeSmoothingStrengthLoc_ = glGetUniformLocation(strokeProgramId_, "u_smoothingStrength");
+  strokeBlurDirectionLoc_ = glGetUniformLocation(strokeProgramId_, "u_blurDirection");
+  strokeTexelSizeLoc_ = glGetUniformLocation(strokeProgramId_, "u_texelSize");
 
   glGenTextures(1, &deltaTextureId_);
   glBindTexture(GL_TEXTURE_2D, deltaTextureId_);
@@ -336,7 +339,7 @@ bool EGLManager::InitShaders() {
   glBindVertexArray(strokeVao_);
 
   glBindBuffer(GL_ARRAY_BUFFER, strokeVbo_);
-  glBufferData(GL_ARRAY_BUFFER, 478 * 7 * sizeof(float), nullptr,
+  glBufferData(GL_ARRAY_BUFFER, 478 * 8 * sizeof(float), nullptr,
                GL_DYNAMIC_DRAW);
 
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, strokeEbo_);
@@ -344,19 +347,23 @@ bool EGLManager::InitShaders() {
                FACE_MESH_TRIANGLES, GL_STATIC_DRAW);
 
   glEnableVertexAttribArray(0);
-  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 7 * sizeof(float), (void *)0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void *)0);
 
   glEnableVertexAttribArray(1);
-  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
                         (void *)(2 * sizeof(float)));
 
   glEnableVertexAttribArray(2);
-  glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
+  glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
                         (void *)(4 * sizeof(float)));
 
   glEnableVertexAttribArray(3);
-  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
                         (void *)(6 * sizeof(float)));
+
+  glEnableVertexAttribArray(4);
+  glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 8 * sizeof(float),
+                        (void *)(7 * sizeof(float)));
   glBindVertexArray(0);
   return true;
 }
@@ -398,7 +405,9 @@ void EGLManager::UploadDeltaTexture(const uint8_t *rgbBytes256) {
 
 void EGLManager::DrawStrokeEffect(const std::vector<float> &meshVertexData,
                                   GLuint textureId, bool hasDelta,
-                                  float deltaStrength) {
+                                  float deltaStrength, float smoothingStrength,
+                                  float blurDirX, float blurDirY,
+                                  float texelWidth, float texelHeight) {
   if (meshVertexData.empty())
     return;
 
@@ -414,6 +423,9 @@ void EGLManager::DrawStrokeEffect(const std::vector<float> &meshVertexData,
 
   glUniform1i(strokeHasDeltaLoc_, hasDelta ? 1 : 0);
   glUniform1f(strokeDeltaStrengthLoc_, deltaStrength);
+  glUniform1f(strokeSmoothingStrengthLoc_, smoothingStrength);
+  glUniform2f(strokeBlurDirectionLoc_, blurDirX, blurDirY);
+  glUniform2f(strokeTexelSizeLoc_, texelWidth, texelHeight);
 
   glBindVertexArray(strokeVao_);
   glBindBuffer(GL_ARRAY_BUFFER, strokeVbo_);

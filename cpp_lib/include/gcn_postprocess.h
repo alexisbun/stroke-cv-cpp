@@ -78,6 +78,13 @@ inline constexpr int chinIndicies[] = {
         262, 428, 431, 421, 424, 369, 396, 394, 395, 366, 401, 435, 367, 364
     };
 
+inline constexpr int rightSmileLineLandmarks[] = {
+    102, 48, 64, 165, 92, 186, 212, 57, 216, 61,
+    36, 50, 101, 116, 117, 118, 119, 120, 121, 127,
+    132, 137, 203, 205, 206, 207, 227, 93, 100, 142,
+    148, 176, 149, 150, 136, 172
+};
+
 inline std::vector<float> BoundaryWeights() {
   std::vector<float> w(kVertices, 1.0f);
   for (int idx : faceOvalIndicies) w[idx] = 0.0f;
@@ -123,6 +130,37 @@ inline std::vector<float> OutlineFade(const std::vector<std::vector<int>> &nbrs)
   std::vector<float> fade(kVertices);
   for (int i = 0; i < kVertices; ++i) fade[i] = static_cast<float>(ring[i]) / kOutlineFadeRings;
   return fade;
+}
+
+constexpr int kSmileLineFadeRings = 3;
+
+inline std::vector<float> ComputeSmileLineWeights(const std::vector<std::vector<int>> &neighbors) {
+  std::vector<int> ringDistance(kVertices, 999);
+  std::vector<int> frontier;
+  for (int landmarkIndex : rightSmileLineLandmarks) {
+    ringDistance[landmarkIndex] = 0;
+    frontier.push_back(landmarkIndex);
+  }
+  for (int r = 1; r <= kSmileLineFadeRings && !frontier.empty(); ++r) {
+    std::vector<int> nextRing;
+    for (int currentVertex : frontier) {
+      for (int neighbor : neighbors[currentVertex]) {
+        if (ringDistance[neighbor] > r) {
+          ringDistance[neighbor] = r;
+          nextRing.push_back(neighbor);
+        }
+      }
+    }
+    frontier.swap(nextRing);
+  }
+  std::vector<float> weights(kVertices, 0.0f);
+  for (int i = 0; i < kVertices; ++i) {
+    if (ringDistance[i] == 0) weights[i] = 1.0f;
+    else if (ringDistance[i] == 1) weights[i] = 0.75f;
+    else if (ringDistance[i] == 2) weights[i] = 0.45f;
+    else if (ringDistance[i] == 3) weights[i] = 0.15f;
+  }
+  return weights;
 }
 
 inline void WeightAndRelax(std::vector<float> &dx, std::vector<float> &dy, std::vector<float> &dz,
