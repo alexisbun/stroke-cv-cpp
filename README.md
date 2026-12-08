@@ -1,5 +1,5 @@
 # stroke-cv-app
-This is a work-in-progress Android application which aims to showcase a clinically faithful simulation of stroke (central facial nerve lesion) at 30-60FPS.
+This is a work-in-progress Android/Flutter application which aims to showcase a clinically faithful simulation of stroke (central facial nerve lesion) at 30-60FPS.
 In brief, I achieve the effect by:
 - Constructing a synthetic dataset using LivePortrait
 - Training a graph convolutional network to reproduce the droop
