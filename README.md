@@ -4,6 +4,7 @@ In brief, I achieve the effect by:
 - Constructing a synthetic dataset using LivePortrait
 - Training a graph convolutional network to reproduce the droop
 - Training a UNet on the GCNs output using MoibleNetV4
+- Inference is done using a C++ backend and passing a texture to Flutter
 
 Project includes my cpp library (cpp_lib), a sandbox UI (fluttter_ui), and my current working UI (working_ui). 
 
