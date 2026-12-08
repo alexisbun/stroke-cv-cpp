@@ -2,6 +2,7 @@
 #include "mediapipe_face_mesh.h"
 #include "lib.h"
 #include "mobile_unet.h"
+#include "utils.h"
 #include <android/hardware_buffer.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
@@ -61,7 +62,12 @@ extern "C" void nativeDetach(long long engineHandle) {
 }
 
 FaceMesh faceMesh;
+extern "C" int getFaceTrackingState() {
+  return static_cast<int>(faceMesh.GetTrackingState());
+}
+
 extern "C" void initFaceMeshFromAsset(void* env_ptr, void* j_asset_manager, const char* asset_name) {
+    utils::init_native_logging();
     JNIEnv* env = reinterpret_cast<JNIEnv*>(env_ptr);
     jobject asset_manager_obj = reinterpret_cast<jobject>(j_asset_manager);
     if (env == nullptr || asset_manager_obj == nullptr) {

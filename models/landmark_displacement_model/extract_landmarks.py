@@ -22,7 +22,7 @@ def init_mp():
         output_face_blendshapes=True,
         output_facial_transformation_matrixes=True,
         num_faces=1)
-    detector = vision.FaceLandmarker.create_from_options(options) # verify if this installation has the iris landmarks
+    detector = vision.FaceLandmarker.create_from_options(options)
     return detector
 
 # Store image using OpenCV, apply face mesh to image, obtain normalized coordinates (array), save the coordinates to a numpy array
@@ -43,14 +43,15 @@ def extract_landmarks(img_path, face_mesh):
     return np.array(face_landmark_coords, dtype=np.float32) # a numpy array of shape (478, 3)
 
 def generate_dataset_npz(synthetic_dataset_path, output_npz_path):
-    # Load the image files in /home/alexis/Desktop/synthetic-dataset/ComfyUI/output/cfd_target/
+    # Load the image files in /home/alexis/Desktop/synthetic-dataset/ComfyUI/output/comfyui-output/
     # Odd numbers (starting at result_00001) are normal faces
-    # Even numbers (starting at result_00002) altered  faces, same person as normal
+    # Even numbers (starting at result_00002) are of the same person with an altered face
     face_mesh = init_mp()
     normal = []
     altered = []
     dir_path = Path(synthetic_dataset_path)
     num_undetected_faces = 0
+    
 
     print(f"Extracting landmarks from {synthetic_dataset_path}")
     max_person_id = max([int(re.search(r'\d+', f.name).group(0)) for f in dir_path.glob('*result_*')]) // 2
@@ -80,9 +81,9 @@ def generate_dataset_npz(synthetic_dataset_path, output_npz_path):
     normal_batched = np.stack(normal, axis=0) if normal else np.empty((0, 478, 3), dtype=np.float32)
     altered_batched = np.stack(altered, axis=0) if altered else np.empty((0, 478, 3), dtype=np.float32)
 
-    print(f"Normal landmarks shape: {normal_batched.shape}") # Output: (522, 478, 3)
-    print(f"Altered landmarks shape: {altered_batched.shape}") # Output: (522, 478, 3)
-    print(f"Total undetected faces: {num_undetected_faces}") # Output: 0
+    print(f"Normal landmarks shape: {normal_batched.shape}") 
+    print(f"Altered landmarks shape: {altered_batched.shape}") 
+    print(f"Total undetected faces: {num_undetected_faces}") 
 
     np.savez_compressed(
         output_npz_path,
@@ -90,7 +91,7 @@ def generate_dataset_npz(synthetic_dataset_path, output_npz_path):
         altered=altered_batched
     )
     print(f"Saved landmarks as .npz to {output_npz_path}")
-    
+
 # construct edge_index attribute for PyTorch graph connectivity
 def graph_connectivity():
     connections = FaceLandmarksConnections.FACE_LANDMARKS_TESSELATION
@@ -116,14 +117,15 @@ def graph_connectivity():
     return edge_index
 
 # Covert the .npz to a PyTorch geometric graph (.pt)
-def generate_dataset_pt(npz_path="/home/alexis/Desktop/landmarks.npz", save_path="/home/alexis/Desktop/landmarks_dataset.pt"):
+def generate_dataset_pt(npz_path="/home/alexis/Desktop/synthetic-dataset/landmarks/landmarks.npz", 
+                        save_path="/home/alexis/Desktop/synthetic-dataset/landmarks/landmarks.pt"):
     data_npz = np.load(npz_path)
     normal_coords = data_npz['normal']
     altered_coords = data_npz['altered']
 
     edge_index = graph_connectivity()
 
-    rigid_anchors = [10, 6, 234, 454, 33, 263]
+    rigid_anchors = [10, 6, 168, 133, 362]
 
     # coordinate normalization
     data_list = []
@@ -157,10 +159,10 @@ def generate_dataset_pt(npz_path="/home/alexis/Desktop/landmarks.npz", save_path
     print(f"Successfully generated PyTorch Geometric dataset with {len(data_list)} samples as '.pt' to {save_path}.")
 
     
-synthetic_dataset_path = "/home/alexis/Desktop/synthetic-dataset/ComfyUI/output/cfd_target/"
-output_path = "/home/alexis/Desktop/landmarks.npz"
+synthetic_dataset_path = "/home/alexis/Desktop/synthetic-dataset/ComfyUI/output/comfyui-output/"
+output_path = "/home/alexis/Desktop/synthetic-dataset/landmarks/landmarks.npz"
 
-# generate_dataset_npz(synthetic_dataset_path, output_path)
+#generate_dataset_npz(synthetic_dataset_path, output_path)
 generate_dataset_pt()
 # extract_landmarks("/home/alexis/Desktop/synthetic-dataset/ComfyUI/output/cfd_target/result_00563_.png", face_mesh=init_mp())
 

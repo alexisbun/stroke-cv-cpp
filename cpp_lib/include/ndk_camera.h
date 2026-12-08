@@ -28,6 +28,8 @@ public:
     void CreateSession(ANativeWindow *window); // Will pass the AImageReader's window here
     void StartPreview(bool start);
 
+    int32_t GetSensorOrientation() const { return static_cast<int32_t>(cameraOrientation_); }
+
     ACameraDevice_stateCallbacks *GetDeviceListener();
     ACameraCaptureSession_stateCallbacks *GetSessionListener();
 

@@ -132,6 +132,12 @@ void NDKCamera::EnumerateCamera()
 
     bool is60FpsSupported = false;
     if (charsStatus == ACAMERA_OK && chars != nullptr) {
+        ACameraMetadata_const_entry orientationEntry;
+        if (ACameraMetadata_getConstEntry(chars, ACAMERA_SENSOR_ORIENTATION, &orientationEntry) == ACAMERA_OK &&
+            orientationEntry.count > 0) {
+            cameraOrientation_ = static_cast<uint32_t>(orientationEntry.data.i32[0]);
+        }
+
         ACameraMetadata_const_entry fpsEntry;
         camera_status_t status = ACameraMetadata_getConstEntry(
             chars,

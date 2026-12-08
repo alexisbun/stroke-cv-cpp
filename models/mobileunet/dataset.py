@@ -15,6 +15,7 @@ class TripletDataset(Dataset):
         split: str = "train",
         validation_ratio: float = 0.15,
         seed: int = 42,
+        target: str = "target_detail",
     ):
         self.root = Path(root)
         self.split = split
@@ -22,13 +23,17 @@ class TripletDataset(Dataset):
 
         orig_dir = self.root / "original_cropped"
         warp_dir = self.root / "warped_cropped"
-        targ_dir = self.root / "liveportrait_cropped"
+        targ_dir = self.root / target
+        mask_dir = self.root / "stroke_mask"
+        if not targ_dir.is_dir() or not mask_dir.is_dir():
+            raise RuntimeError(f"{targ_dir} or {mask_dir} is missing. Run prepare_targets.py first.")
 
         common = sorted(
             list(
                 {f.name for f in orig_dir.glob("*.png")}
                 & {f.name for f in warp_dir.glob("*.png")}
                 & {f.name for f in targ_dir.glob("*.png")}
+                & {f.name for f in mask_dir.glob("*.png")}
             )
         )
 
@@ -47,6 +52,7 @@ class TripletDataset(Dataset):
         n_val = max(1, int(len(common) * validation_ratio))
         self.files = common[n_val:] if split == "train" else common[:n_val]
         self.dirs = (orig_dir, warp_dir, targ_dir)
+        self.mask_dir = mask_dir
 
     def __len__(self) -> int:
         return len(self.files)
@@ -60,17 +66,26 @@ class TripletDataset(Dataset):
                 tensors.append(TF.to_tensor(img.convert("RGB")))
 
         orig, warp, target = tensors
+        with Image.open(self.mask_dir / name) as img:
+            mask = TF.to_tensor(img.convert("L"))
 
-        # Horizontal flip for training data augmentation:
-        if self.augment and torch.rand(1).item() < 0.5:
-            orig = TF.hflip(orig)
-            warp = TF.hflip(warp)
-            target = TF.hflip(target)
+        if self.augment:
+            # Horizontal flip
+            if torch.rand(1).item() < 0.5:
+                orig, warp, target, mask = (TF.hflip(t) for t in (orig, warp, target, mask))
+            gain = torch.empty(3, 1, 1).uniform_(0.95, 1.05) * torch.empty(1).uniform_(0.8, 1.15)
+            contrast = torch.empty(1).uniform_(0.85, 1.15)
+            noise = torch.randn(1, *orig.shape[1:]) * torch.empty(1).uniform_(0.0, 0.02)
+            def photometric(t):
+                mean = t.mean(dim=(1, 2), keepdim=True)
+                return ((t - mean) * contrast + mean) * gain + noise
+            orig, warp, target = (photometric(t).clamp(0.0, 1.0) for t in (orig, warp, target))
 
         return {
             "input": torch.cat([orig, warp], dim=0),  # [6, 256, 256]: 0:3=orig, 3:6=warp
             "warp": warp,                             # [3, 256, 256]
             "target": target,                         # [3, 256, 256]
+            "mask": mask,
         }
 
 

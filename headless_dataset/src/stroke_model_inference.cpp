@@ -1,4 +1,5 @@
 #include "stroke_model_inference.h"
+#include "gcn_postprocess.h"
 
 
 StrokeModelInference::StrokeModelInference()
@@ -82,13 +83,20 @@ bool StrokeModelInference::PredictStrokeLandmarks(
 
     float* rawDeltaPtr = outputTensors[1].GetTensorMutableData<float>();
 
+    static const std::vector<float> weights = gcn_postprocess::BoundaryWeights();
+    static const std::vector<std::vector<int>> neighbors = gcn_postprocess::MeshNeighbors();
+    std::vector<float> dispX(478), dispY(478), dispZ(478);
     for (size_t i = 0; i < 478; ++i) {
-        float deltaX = rawDeltaPtr[i * 3 + 0] * scale;
-        float deltaY = rawDeltaPtr[i * 3 + 1] * scale;
-        float deltaZ = rawDeltaPtr[i * 3 + 2] * scale;
-        outStrokeLandmarks[i].x = rawInputLandmarks[i].x + deltaX;
-        outStrokeLandmarks[i].y = rawInputLandmarks[i].y + deltaY;
-        outStrokeLandmarks[i].z = rawInputLandmarks[i].z + deltaZ;
+        dispX[i] = rawDeltaPtr[i * 3 + 0] * scale;
+        dispY[i] = rawDeltaPtr[i * 3 + 1] * scale;
+        dispZ[i] = rawDeltaPtr[i * 3 + 2] * scale;
+    }
+    gcn_postprocess::WeightAndRelax(dispX, dispY, dispZ, weights, neighbors);
+
+    for (size_t i = 0; i < 478; ++i) {
+        outStrokeLandmarks[i].x = rawInputLandmarks[i].x + dispX[i];
+        outStrokeLandmarks[i].y = rawInputLandmarks[i].y + dispY[i];
+        outStrokeLandmarks[i].z = rawInputLandmarks[i].z + dispZ[i];
     }
 
     return true;

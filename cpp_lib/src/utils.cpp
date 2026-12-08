@@ -4,6 +4,7 @@
 #include <spdlog/sinks/android_sink.h>
 
 void utils::init_native_logging() {
+    if (spdlog::get("stroke_cv_logger")) return;
     try {
         auto android_logger = spdlog::android_logger_mt("stroke_cv_logger", "StrokeCV_Native");
         spdlog::set_default_logger(android_logger);

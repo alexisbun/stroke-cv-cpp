@@ -8,10 +8,12 @@
 #include <thread>
 #include <atomic>
 #include <array>
+#include <chrono>
 
 #include "egl_utils.h"
 #include "image_reader_handler.h"
 #include "stroke_model_inference.h"
+#include "gcn_postprocess.h"
 
 class NDKCamera;
 
@@ -62,15 +64,20 @@ private:
 
   AHardwareBuffer *unetPendingBuffer_ = nullptr;
   FaceROI unetPendingRoi_{};
+  FaceROI unetPendingRoiUpright_{};
   std::vector<MpNormalizedLandmark> unetPendingOrigLm_;
   std::vector<MpNormalizedLandmark> unetPendingStrokeLm_;
 
   std::mutex unetResultMutex_;
   std::array<uint8_t, 256 * 256 * 3> completedDeltaRgb_{};
-  FaceROI completedRoi_{};
+  std::vector<float> completedDeltaUV_;
   std::atomic<bool> hasNewDelta_{false};
   bool deltaReady_ = false;
-  FaceROI activeDeltaRoi_{};
+  std::vector<float> activeDeltaUV_;
+  bool faceMissing_ = false;
+  std::chrono::steady_clock::time_point faceMissingSince_{};
+  const std::vector<float> outlineFade_ = gcn_postprocess::OutlineFade(gcn_postprocess::MeshNeighbors());
+  const std::vector<float> smileLineSmoothingWeights_ = gcn_postprocess::ComputeSmileLineWeights(gcn_postprocess::MeshNeighbors());
 
   void renderLoop();
   void onFrameAvailable(AImageReader *reader);

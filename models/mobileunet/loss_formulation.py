@@ -66,11 +66,13 @@ class PerceptualLoss(nn.Module):
 
 
 class CompositeLoss(nn.Module):
-    def __init__(self, w_char=1.0, w_perc=0.003, w_sobel=0.20):
+    def __init__(self, w_char=0.10, w_perc=0.020, w_sobel=0.02, w_stroke=0.10, w_outside=0.05): # Assign weights to different loss formulations.
         super().__init__()
         self.w_char = w_char
         self.w_perc = w_perc
         self.w_sobel = w_sobel
+        self.w_stroke = w_stroke
+        self.w_outside = w_outside
 
         self.charbonnier = CharbonnierLoss()
         self.sobel = SobelLoss()
@@ -80,16 +82,23 @@ class CompositeLoss(nn.Module):
         self,
         pred: torch.Tensor,
         target: torch.Tensor,
+        delta: torch.Tensor,
+        mask: torch.Tensor,
     ):
         loss_components = {
             "charbonnier": self.charbonnier(pred, target),
             "sobel": self.sobel(pred, target),
             "perceptual": self.perceptual(pred, target),
+            "stroke": (mask * (pred - target).abs()).mean() / mask.mean().clamp_min(1e-3),
+            "outside": ((1.0 - mask) * delta.abs()).mean(),
         }
         total = (
             self.w_char * loss_components["charbonnier"]
             + self.w_sobel * loss_components["sobel"]
             + self.w_perc * loss_components["perceptual"]
+            + self.w_stroke * loss_components["stroke"]
+            + self.w_outside * loss_components["outside"]
         )
 
         return total, {k: v.detach() for k, v in loss_components.items()}
+

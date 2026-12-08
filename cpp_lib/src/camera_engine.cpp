@@ -1,4 +1,4 @@
-// TEST EXPERIMENTAL
+// TEST EXPERIMENTAL 2
 
 #include "camera_engine.h"
 #include "ndk_camera.h"
@@ -11,6 +11,10 @@
 extern FaceMesh faceMesh;
 extern StrokeModelInference strokeModelInference;
 extern MobileUNet mobileUNetInference;
+
+constexpr bool kRefinerEnabled = true;
+constexpr float kResidualSoftenSigma = 2.5f;
+constexpr std::chrono::milliseconds kKeepLock{1500};
 
 CameraEngine::CameraEngine(ANativeWindow *window, int32_t width, int32_t height,
                            int32_t format)
@@ -83,6 +87,14 @@ void CameraEngine::renderLoop() {
       &listener); // Register listeners to recive new frames.
   ndkCamera_ = new NDKCamera();
   ndkCamera_->EnumerateCamera();
+  const int32_t sensorOrientation = ndkCamera_->GetSensorOrientation();
+  spdlog::info("Camera sensor orientation: {} degrees", sensorOrientation);
+  faceMesh.SetRotationDegrees(sensorOrientation);
+  strokeModelInference.SetFrameSize(width_, height_);
+  if (sensorOrientation != 270) {
+    spdlog::warn("Sensor orientation {} != 270: the stroke mesh mapping may be rotated on this device",
+                 sensorOrientation);
+  }
   ndkCamera_->CreateSession(readerHandler_.GetWindow());
   ndkCamera_->StartPreview(true);
   while (true) {
@@ -109,69 +121,100 @@ void CameraEngine::renderLoop() {
         if (hasNewDelta_.exchange(false)) {
           std::lock_guard<std::mutex> lock(unetResultMutex_);
           eglManager_.UploadDeltaTexture(completedDeltaRgb_.data());
-          activeDeltaRoi_ = completedRoi_;
+          activeDeltaUV_ = completedDeltaUV_;
           deltaReady_ = true;
         }
 
         std::vector<MpNormalizedLandmark> landmarks;
-        FaceROI currentRoi{};
 
         if (faceMesh.GetLatestLandmarks(landmarks)) {
-          currentRoi = ComputeFaceROI(landmarks, width_, height_);
-
+          faceMissing_ = false;
           std::vector<MpNormalizedLandmark> strokeLandmarks;
           if (strokeModelInference.PredictStrokeLandmarks(landmarks, strokeLandmarks)) {
-            spdlog::debug("PredictStrokeLandmarks called!");
-            
             std::vector<float> meshVertexData;
-            meshVertexData.reserve(478 * 4);
-            
-            size_t i = 0;
-            for (const auto& lm : landmarks) {
-              const auto& stroke = strokeLandmarks[i++];
+            meshVertexData.reserve(landmarks.size() * 8);
+            const bool useDelta = kRefinerEnabled && deltaReady_ && activeDeltaUV_.size() == landmarks.size() * 2;
 
-              meshVertexData.push_back(1.0f - (stroke.y * 2.0f)); // stroke.x
-              meshVertexData.push_back((stroke.x * 2.0f) - 1.0f); // stroke.y
+            constexpr int kCheekNoseWing = 102;
+            constexpr int kCheekMouthCorner = 61;
+            const float creaseVectorX = landmarks[kCheekMouthCorner].x - landmarks[kCheekNoseWing].x;
+            const float creaseVectorY = landmarks[kCheekMouthCorner].y - landmarks[kCheekNoseWing].y;
+            const float creaseLength = std::sqrt(creaseVectorX * creaseVectorX + creaseVectorY * creaseVectorY);
+
+            float crossCreaseDirX = 0.0f;
+            float crossCreaseDirY = 0.0f;
+            if (creaseLength > 1e-5f) {
+              crossCreaseDirX = -creaseVectorY / creaseLength;
+              crossCreaseDirY = creaseVectorX / creaseLength;
+            }
+
+            for (size_t i = 0; i < landmarks.size(); ++i) {
+              const auto& lm = landmarks[i];
+              const auto& stroke = strokeLandmarks[i];
+
+              meshVertexData.push_back(1.0f - (stroke.y * 2.0f));
+              meshVertexData.push_back((stroke.x * 2.0f) - 1.0f);
               meshVertexData.push_back(lm.x);
               meshVertexData.push_back(lm.y);
+              meshVertexData.push_back(useDelta ? activeDeltaUV_[i * 2 + 0] : 0.0f);
+              meshVertexData.push_back(useDelta ? activeDeltaUV_[i * 2 + 1] : 0.0f);
+              meshVertexData.push_back(i < outlineFade_.size() ? outlineFade_[i] : 0.0f);
+              meshVertexData.push_back(i < smileLineSmoothingWeights_.size() ? smileLineSmoothingWeights_[i] : 0.0f);
             }
+            const float smoothingLevel = strokeModelInference.EffectLevel();
+            eglManager_.DrawStrokeEffect(
+                meshVertexData, textureId_, useDelta,
+                strokeModelInference.ResidualLevel(),
+                smoothingLevel,
+                crossCreaseDirX, crossCreaseDirY,
+                1.0f / static_cast<float>(width_),
+                1.0f / static_cast<float>(height_));
 
-            if (currentRoi.size > 0) {
-              FaceROI roiToUse = deltaReady_ ? activeDeltaRoi_ : currentRoi;
-              float roiMinX = static_cast<float>(roiToUse.x) / static_cast<float>(width_);
-              float roiMinY = static_cast<float>(roiToUse.y) / static_cast<float>(height_);
-              float roiSizeX = static_cast<float>(roiToUse.size) / static_cast<float>(width_);
-              float roiSizeY = static_cast<float>(roiToUse.size) / static_cast<float>(height_);
+            const int uprightW = height_;
+            const int uprightH = width_;
+            FaceROI roiUpright = ComputeStrokeROI(SensorToUpright(landmarks), uprightW, uprightH);
 
-              eglManager_.DrawStrokeEffect(
-                meshVertexData, 
-                textureId_,
-                roiMinX, roiMinY, roiSizeX, roiSizeY,
-                deltaReady_);
-            }
+            if (kRefinerEnabled && roiUpright.size > 0 && mobileUNetInference.IsInitialized()) {
+              const FaceROI roiSensor = EvenAligned(UprightRoiToSensor(roiUpright, width_, height_));
+              roiUpright = SensorRoiToUpright(roiSensor, width_, height_);
 
-            if (currentRoi.size > 0 && mobileUNetInference.IsInitialized()) {
               std::unique_lock<std::mutex> lock(unetMutex_, std::try_to_lock);
               if (lock.owns_lock() && !unetRequestReady_) {
                 AHardwareBuffer_acquire(localBuffer);
                 unetPendingBuffer_ = localBuffer;
-                unetPendingRoi_ = currentRoi;
+                unetPendingRoi_ = roiSensor;
+                unetPendingRoiUpright_ = roiUpright;
                 unetPendingOrigLm_ = landmarks;
                 unetPendingStrokeLm_ = strokeLandmarks;
                 unetRequestReady_ = true;
                 unetCv_.notify_one();
               }
             }
-          }    
+          } else {
+            deltaReady_ = false;
+          }
+        } else {
+          const auto nowSteady = std::chrono::steady_clock::now();
+          if (!faceMissing_) {
+            faceMissing_ = true;
+            faceMissingSince_ = nowSteady;
+          } else if (nowSteady - faceMissingSince_ > kKeepLock) {
+            strokeModelInference.ResetLock();
+          }
+          deltaReady_ = false;
         }
 
         // present comined camera frame
         eglManager_.SwapBuffers();
         auto now = std::chrono::high_resolution_clock::now();
 
-        int64_t timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-          now.time_since_epoch()).count();
-          
+        int64_t sensorTimestampNs = 0;
+        int64_t timestamp_ms =
+            (AImage_getTimestamp(localImage, &sensorTimestampNs) == AMEDIA_OK && sensorTimestampNs > 0)
+                ? sensorTimestampNs / 1000000
+                : std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+
         faceMesh.ProcessFrame(localBuffer, timestamp_ms);
 
         if (isFirstFrame_) {
@@ -233,6 +276,7 @@ void CameraEngine::unetWorkerLoop() {
   while (true) {
     AHardwareBuffer *buffer = nullptr;
     FaceROI roi{};
+    FaceROI roiUpright{};
     std::vector<MpNormalizedLandmark> origLm;
     std::vector<MpNormalizedLandmark> strokeLm;
 
@@ -244,6 +288,7 @@ void CameraEngine::unetWorkerLoop() {
       }
       buffer = unetPendingBuffer_;
       roi = unetPendingRoi_;
+      roiUpright = unetPendingRoiUpright_;
       origLm = std::move(unetPendingOrigLm_);
       strokeLm = std::move(unetPendingStrokeLm_);
       unetPendingBuffer_ = nullptr;
@@ -251,12 +296,15 @@ void CameraEngine::unetWorkerLoop() {
     }
 
     if (buffer != nullptr && roi.size > 0) {
-      std::vector<uint8_t> cropOrig(256 * 256 * 3);
-      if (CropAndResizeHardwareBuffer(buffer, roi, cropOrig.data())) {
+      std::vector<uint8_t> cropSensor(256 * 256 * 3);
+      if (CropAndResizeHardwareBuffer(buffer, roi, cropSensor.data())) {
         AHardwareBuffer_release(buffer);
 
+        std::vector<uint8_t> cropOrig(256 * 256 * 3);
+        AntiTransposeRgb(cropSensor.data(), cropOrig.data(), 256);
         std::vector<uint8_t> cropWarp(256 * 256 * 3);
-        WarpCropTriangles(cropOrig.data(), origLm, strokeLm, roi, width_, height_, cropWarp.data());
+        WarpCropTriangles(cropOrig.data(), SensorToUpright(origLm), SensorToUpright(strokeLm), roiUpright,
+                          height_, width_, cropWarp.data());
 
         alignas(64) static std::array<float, INPUT_SIZE> input;
         alignas(64) static std::array<float, OUTPUT_SIZE> delta;
@@ -273,9 +321,15 @@ void CameraEngine::unetWorkerLoop() {
         }
 
         if (mobileUNetInference.UNetInference(input, delta)) {
+          BlurPlanar256(delta.data(), kResidualSoftenSigma);
+          std::vector<uint8_t> deltaUpright(256 * 256 * 3);
+          PlanarToRBB(delta.data(), deltaUpright.data());
+          std::vector<float> deltaUV;
+          DeltaTexCoords(strokeLm, roi, width_, height_, deltaUV);
+
           std::lock_guard<std::mutex> lock(unetResultMutex_);
-          PlanarToRBB(delta.data(), completedDeltaRgb_.data());
-          completedRoi_ = roi;
+          AntiTransposeRgb(deltaUpright.data(), completedDeltaRgb_.data(), 256);
+          completedDeltaUV_ = std::move(deltaUV);
           hasNewDelta_.store(true);
         }
       } else {
